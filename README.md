@@ -1,11 +1,10 @@
 # rpa-toolkit
 
-[![PyPI Version](https://img.shields.io/pypi/v/rpa-toolkit)](https://pypi.org/project/rpa-toolkit/)
-[![Python](https://img.shields.io/pypi/pyversions/rpa-toolkit)](https://pypi.org/project/rpa-toolkit/)
-[![License](https://img.shields.io/pypi/l/rpa-toolkit)](./LICENSE)
-![Build Binaries](https://img.shields.io/badge/Binaries-GitHub%20Actions-blue)
+[![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
+[![License](https://img.shields.io/badge/License-WTFPL-brightgreen.svg)](./LICENSE)
+[![Build Binaries](https://github.com/regiellis/rpa-toolkit/actions/workflows/binary-build.yml/badge.svg)](https://github.com/regiellis/rpa-toolkit/actions/workflows/binary-build.yml)
 
-> [!INFO]
+> [!NOTE]
 > I built this tool by standing on prior work in the Ren'Py tooling ecosystem to speed up development and make iteration easier while building and validating an importer pipeline for my narrative game framework.
 > It is both a practical utility and a focused testbed for that broader integration effort.
 
