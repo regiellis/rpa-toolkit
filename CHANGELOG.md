@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-03-07
+
+### Added
+- Auto-discovery for archive commands when given a Ren'Py project root or `game/` folder.
+- Auto-discovery for decompile inputs when given a Ren'Py project root or `game/` folder.
+
 ## [2.0.0] - 2026-03-01
 
 ### Added
@@ -16,5 +22,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RPYC/RPYMC decompilation commands and Python API helpers.
 - Test suite, linting, typing, and packaging improvements.
 
-[Unreleased]: https://github.com/rellis/rpa-toolkit/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/rellis/rpa-toolkit/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/rellis/rpa-toolkit/releases/tag/v3.0.0
 [2.0.0]: https://github.com/rellis/rpa-toolkit/releases/tag/v2.0.0

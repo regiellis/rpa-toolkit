@@ -135,7 +135,12 @@ class RenPyArchive:
             raise ValueError("No archive file is open")
 
         self._handle.seek(0)
-        magic = self._handle.readline().decode("utf-8")
+        try:
+            magic = self._handle.readline().decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise ValueError(
+                "The given file is not a valid Ren'Py archive, or uses an unsupported version"
+            ) from e
 
         if magic.startswith(self.RPA3_2_MAGIC):
             return RPAVersion.RPA3_2

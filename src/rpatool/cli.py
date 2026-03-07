@@ -41,6 +41,9 @@ app = typer.Typer(
 console = Console()
 err_console = Console(stderr=True)
 
+ARCHIVE_SUFFIXES = {".rpa", ".rpi"}
+SCRIPT_SUFFIXES = {".rpyc", ".rpymc"}
+
 
 def version_callback(value: bool) -> None:
     """Print version and exit."""
@@ -74,6 +77,66 @@ def get_rpa_version(two: bool) -> RPAVersion:
     if two:
         return RPAVersion.RPA2
     return RPAVersion.RPA3
+
+
+def normalize_project_search_root(path: Path) -> Path:
+    """Prefer a Ren'Py project's game directory when a project root is provided."""
+    if path.is_dir():
+        game_dir = path / "game"
+        if game_dir.is_dir():
+            return game_dir
+    return path
+
+
+def discover_matching_files(path: Path, suffixes: set[str]) -> list[Path]:
+    """Resolve a file or directory into matching files.
+
+    File inputs are validated directly. Directory inputs are searched recursively,
+    with Ren'Py project roots normalized to their `game/` directory first.
+    """
+    if path.is_file():
+        if path.suffix.lower() not in suffixes:
+            raise ValueError(f"Unsupported file type: {path}")
+        return [path]
+
+    if not path.exists():
+        raise FileNotFoundError(path)
+
+    search_root = normalize_project_search_root(path)
+    matches = [
+        child for child in search_root.rglob("*")
+        if child.is_file()
+        and child.suffix.lower() in suffixes
+        and not child.name.startswith("._")
+    ]
+    return sorted(matches)
+
+
+def discover_archives(path: Path) -> list[Path]:
+    """Resolve archive input from a direct file or a Ren'Py folder."""
+    return discover_matching_files(path, ARCHIVE_SUFFIXES)
+
+
+def discover_script_files(paths: list[Path]) -> list[Path]:
+    """Resolve compiled script inputs from files, game folders, or project roots."""
+    discovered: list[Path] = []
+    seen: set[Path] = set()
+
+    for path in paths:
+        try:
+            matches = discover_matching_files(path, SCRIPT_SUFFIXES)
+        except ValueError:
+            if path.is_file():
+                err_console.print(f"[yellow]Warning:[/] {path} is not an RPYC file, skipping")
+                continue
+            raise
+
+        for match in matches:
+            if match not in seen:
+                seen.add(match)
+                discovered.append(match)
+
+    return discovered
 
 
 @app.callback()
@@ -110,55 +173,62 @@ def list_files(
         rpa-toolkit list --tree game.rpa
     """
     try:
-        with RenPyArchive(archive) as rpa:
-            files = sorted(rpa.list())
+        archives = discover_archives(archive)
+        if not archives:
+            err_console.print(f"[red]Error:[/] No archive files found in: {archive}")
+            raise typer.Exit(1)
 
-            if not files:
-                rprint("[yellow]Archive is empty.[/]")
-                return
+        for idx, archive_path in enumerate(archives):
+            with RenPyArchive(archive_path) as rpa:
+                files = sorted(rpa.list())
 
-            if tree:
-                # Build tree structure
-                root = Tree(
-                    f"[bold cyan]{archive.name}[/] [dim]({len(files)} files)[/]",
-                    guide_style="dim",
-                )
-                tree_nodes: dict[str, Tree] = {}
+                if not files:
+                    rprint(f"[yellow]Archive is empty:[/] {archive_path}")
+                    continue
 
-                for filepath in files:
-                    parts = filepath.split("/")
-                    current_path = ""
-                    current_node = root
+                if tree:
+                    root = Tree(
+                        f"[bold cyan]{archive_path.name}[/] [dim]({len(files)} files)[/]",
+                        guide_style="dim",
+                    )
+                    tree_nodes: dict[str, Tree] = {}
 
-                    for i, part in enumerate(parts):
-                        current_path = f"{current_path}/{part}" if current_path else part
-                        is_file = i == len(parts) - 1
+                    for filepath in files:
+                        parts = filepath.split("/")
+                        current_path = ""
+                        current_node = root
 
-                        if current_path not in tree_nodes:
-                            if is_file:
-                                node = current_node.add(f"[green]{part}[/]")
-                            else:
-                                node = current_node.add(f"[blue]{part}/[/]")
-                            tree_nodes[current_path] = node
+                        for i, part in enumerate(parts):
+                            current_path = f"{current_path}/{part}" if current_path else part
+                            is_file = i == len(parts) - 1
 
-                        current_node = tree_nodes[current_path]
+                            if current_path not in tree_nodes:
+                                if is_file:
+                                    node = current_node.add(f"[green]{part}[/]")
+                                else:
+                                    node = current_node.add(f"[blue]{part}/[/]")
+                                tree_nodes[current_path] = node
 
-                console.print(root)
-            else:
-                # Simple table listing
-                table = Table(
-                    title=f"[bold]Contents of {archive.name}[/]",
-                    show_header=True,
-                    header_style="bold cyan",
-                )
-                table.add_column("#", style="dim", width=6)
-                table.add_column("File Path", style="green")
+                            current_node = tree_nodes[current_path]
 
-                for idx, filepath in enumerate(files, 1):
-                    table.add_row(str(idx), filepath)
+                    console.print(root)
+                else:
+                    table = Table(
+                        title=f"[bold]Contents of {archive_path.name}[/]",
+                        show_header=True,
+                        header_style="bold cyan",
+                    )
+                    table.add_column("#", style="dim", width=6)
+                    table.add_column("File Path", style="green")
 
-                console.print(table)
-                rprint(f"\n[dim]Total: {len(files)} files[/]")
+                    for file_idx, filepath in enumerate(files, 1):
+                        table.add_row(str(file_idx), filepath)
+
+                    console.print(table)
+                    rprint(f"\n[dim]Total: {len(files)} files[/]")
+
+            if idx < len(archives) - 1:
+                rprint("")
 
     except FileNotFoundError:
         err_console.print(f"[red]Error:[/] Archive file not found: {archive}")
@@ -194,79 +264,86 @@ def extract_files(
         rpa-toolkit extract -o output/ game.rpa
         rpa-toolkit extract game.rpa script.rpyc images/logo.png
     """
-    # Default to archive's directory + archive name as subdirectory
-    # e.g., scripts.rpa -> scripts/
-    if output is None:
-        output = archive.parent / archive.stem
-
     try:
-        with RenPyArchive(archive, verbose=verbose) as rpa:
-            # Determine files to extract
-            if files:
-                to_extract = []
-                for f in files:
-                    archive_path, _ = parse_file_mapping(f)
-                    to_extract.append(f)
-            else:
-                to_extract = rpa.list()
+        archives = discover_archives(archive)
+        if not archives:
+            err_console.print(f"[red]Error:[/] No archive files found in: {archive}")
+            raise typer.Exit(1)
 
-            if not to_extract:
-                rprint("[yellow]No files to extract.[/]")
-                return
+        total_extracted = 0
 
-            # Create output directory
-            output.mkdir(parents=True, exist_ok=True)
+        for archive_path in archives:
+            archive_output = output
+            if archive_output is None:
+                archive_output = archive_path.parent / archive_path.stem
+            elif len(archives) > 1:
+                archive_output = output / archive_path.stem
 
-            # Extract with progress bar
-            with Progress(
-                SpinnerColumn(),
-                TextColumn("[bold blue]{task.description}"),
-                BarColumn(bar_width=40),
-                MofNCompleteColumn(),
-                TextColumn("[cyan]{task.fields[current_file]}"),
-                TimeElapsedColumn(),
-                TimeRemainingColumn(),
-                console=console,
-                transient=True,
-            ) as progress:
-                task = progress.add_task(
-                    "Extracting", total=len(to_extract), current_file=""
-                )
+            with RenPyArchive(archive_path, verbose=verbose) as rpa:
+                if files:
+                    to_extract = list(files)
+                else:
+                    to_extract = rpa.list()
 
-                extracted = 0
-                for file_arg in to_extract:
-                    archive_path, out_path = parse_file_mapping(file_arg)
+                if not to_extract:
+                    rprint(f"[yellow]No files to extract from {archive_path.name}.[/]")
+                    continue
 
-                    # Update progress with current file name
-                    display_name = (
-                        archive_path if len(archive_path) <= 40
-                        else f"...{archive_path[-37:]}"
+                archive_output.mkdir(parents=True, exist_ok=True)
+
+                with Progress(
+                    SpinnerColumn(),
+                    TextColumn("[bold blue]{task.description}"),
+                    BarColumn(bar_width=40),
+                    MofNCompleteColumn(),
+                    TextColumn("[cyan]{task.fields[current_file]}"),
+                    TimeElapsedColumn(),
+                    TimeRemainingColumn(),
+                    console=console,
+                    transient=True,
+                ) as progress:
+                    task = progress.add_task(
+                        f"Extracting {archive_path.name}",
+                        total=len(to_extract),
+                        current_file="",
                     )
-                    progress.update(task, current_file=display_name)
 
-                    try:
-                        contents = rpa.read(archive_path)
+                    extracted = 0
+                    for file_arg in to_extract:
+                        archive_member, out_path = parse_file_mapping(file_arg)
+                        display_name = (
+                            archive_member if len(archive_member) <= 40
+                            else f"...{archive_member[-37:]}"
+                        )
+                        progress.update(task, current_file=display_name)
 
-                        # Create output path
-                        full_path = output / out_path
-                        full_path.parent.mkdir(parents=True, exist_ok=True)
+                        try:
+                            contents = rpa.read(archive_member)
+                            full_path = archive_output / out_path
+                            full_path.parent.mkdir(parents=True, exist_ok=True)
+                            full_path.write_bytes(contents)
+                            extracted += 1
 
-                        full_path.write_bytes(contents)
-                        extracted += 1
+                            if verbose:
+                                progress.console.print(
+                                    f"  [green]\u2713[/] {archive_member} -> {full_path}"
+                                )
 
-                        if verbose:
+                        except FileNotFoundError:
                             progress.console.print(
-                                f"  [green]\u2713[/] {archive_path} -> {full_path}"
+                                f"  [red]\u2717[/] {archive_member} [dim](not found)[/]"
                             )
 
-                    except FileNotFoundError:
-                        progress.console.print(
-                            f"  [red]\u2717[/] {archive_path} [dim](not found)[/]"
-                        )
+                        progress.advance(task)
 
-                    progress.advance(task)
+                total_extracted += extracted
+                rprint(
+                    f"\n[green]Successfully extracted {extracted} files from "
+                    f"{archive_path.name} to {archive_output}[/]"
+                )
 
-            rprint(f"\n[green]Successfully extracted {extracted} files to {output}[/]")
+        if total_extracted == 0:
+            raise typer.Exit(1)
 
     except FileNotFoundError:
         err_console.print(f"[red]Error:[/] Archive file not found: {archive}")
@@ -603,44 +680,56 @@ def show_info(
         rpa-toolkit info game.rpa
     """
     try:
-        with RenPyArchive(archive) as rpa:
-            files = rpa.list()
+        archives = discover_archives(archive)
+        if not archives:
+            err_console.print(f"[red]Error:[/] No archive files found in: {archive}")
+            raise typer.Exit(1)
 
-            # Calculate total size (approximate, from file)
-            file_size = archive.stat().st_size
+        for idx, archive_path in enumerate(archives):
+            with RenPyArchive(archive_path) as rpa:
+                files = rpa.list()
+                file_size = archive_path.stat().st_size
 
-            # Build info panel
-            info_table = Table(show_header=False, box=None, padding=(0, 2))
-            info_table.add_column("Property", style="cyan")
-            info_table.add_column("Value")
+                info_table = Table(show_header=False, box=None, padding=(0, 2))
+                info_table.add_column("Property", style="cyan")
+                info_table.add_column("Value")
 
-            info_table.add_row("Archive", str(archive.absolute()))
-            info_table.add_row("Version", f"RPA v{rpa.version}")
-            info_table.add_row("File Count", str(len(files)))
-            info_table.add_row("Archive Size", f"{file_size:,} bytes ({file_size / 1024:.1f} KB)")
+                info_table.add_row("Archive", str(archive_path.absolute()))
+                info_table.add_row("Version", f"RPA v{rpa.version}")
+                info_table.add_row("File Count", str(len(files)))
+                info_table.add_row(
+                    "Archive Size",
+                    f"{file_size:,} bytes ({file_size / 1024:.1f} KB)",
+                )
 
-            if rpa.version in (RPAVersion.RPA3, RPAVersion.RPA3_2):
-                info_table.add_row("Obfuscation Key", f"0x{rpa.key:08X}")
+                if rpa.version in (RPAVersion.RPA3, RPAVersion.RPA3_2):
+                    info_table.add_row("Obfuscation Key", f"0x{rpa.key:08X}")
 
-            console.print(
-                Panel(info_table, title="[bold]Archive Information[/]", border_style="cyan")
-            )
+                console.print(
+                    Panel(
+                        info_table,
+                        title=f"[bold]Archive Information: {archive_path.name}[/]",
+                        border_style="cyan",
+                    )
+                )
 
-            # Show file type breakdown
-            extensions: dict[str, int] = {}
-            for f in files:
-                ext = Path(f).suffix.lower() or "(no extension)"
-                extensions[ext] = extensions.get(ext, 0) + 1
+                extensions: dict[str, int] = {}
+                for file_path in files:
+                    ext = Path(file_path).suffix.lower() or "(no extension)"
+                    extensions[ext] = extensions.get(ext, 0) + 1
 
-            if extensions:
-                ext_table = Table(title="File Types", show_header=True, header_style="bold")
-                ext_table.add_column("Extension")
-                ext_table.add_column("Count", justify="right")
+                if extensions:
+                    ext_table = Table(title="File Types", show_header=True, header_style="bold")
+                    ext_table.add_column("Extension")
+                    ext_table.add_column("Count", justify="right")
 
-                for ext, count in sorted(extensions.items(), key=lambda x: -x[1]):
-                    ext_table.add_row(ext, str(count))
+                    for ext, count in sorted(extensions.items(), key=lambda x: -x[1]):
+                        ext_table.add_row(ext, str(count))
 
-                console.print(ext_table)
+                    console.print(ext_table)
+
+            if idx < len(archives) - 1:
+                rprint("")
 
     except FileNotFoundError:
         err_console.print(f"[red]Error:[/] Archive not found: {archive}")
@@ -686,18 +775,14 @@ def decompile_files(
     """
     from rpatool.rpyc import decompile_rpyc_file, get_output_extension, is_rpyc_file
 
-    # Collect all RPYC files
-    rpyc_files: list[Path] = []
-
-    for path in files:
-        if path.is_file() and is_rpyc_file(path):
-            rpyc_files.append(path)
-        elif path.is_dir():
-            for child in path.rglob("*"):
-                if child.is_file() and is_rpyc_file(child):
-                    rpyc_files.append(child)
-        elif path.is_file():
-            err_console.print(f"[yellow]Warning:[/] {path} is not an RPYC file, skipping")
+    try:
+        rpyc_files = [
+            path for path in discover_script_files(files)
+            if is_rpyc_file(path)
+        ]
+    except FileNotFoundError as exc:
+        err_console.print(f"[red]Error:[/] File not found: {exc.filename}")
+        raise typer.Exit(1) from None
 
     if not rpyc_files:
         err_console.print("[red]Error:[/] No RPYC files found to decompile")
@@ -814,110 +899,125 @@ def extract_and_decompile(
     """
     from rpatool.rpyc import decompile_rpyc, get_output_extension, is_rpyc_file
 
-    # Default to archive's directory + archive name as subdirectory
-    # e.g., scripts.rpa -> scripts/
-    if output is None:
-        output = archive.parent / archive.stem
-
     try:
-        with RenPyArchive(archive, verbose=verbose) as rpa:
-            files = rpa.list()
+        archives = discover_archives(archive)
+        if not archives:
+            err_console.print(f"[red]Error:[/] No archive files found in: {archive}")
+            raise typer.Exit(1)
 
-            if not files:
-                rprint("[yellow]Archive is empty.[/]")
-                return
+        total_extracted = 0
+        total_decompiled = 0
+        total_errors = 0
 
-            # Create output directory
-            output.mkdir(parents=True, exist_ok=True)
+        for archive_path in archives:
+            archive_output = output
+            if archive_output is None:
+                archive_output = archive_path.parent / archive_path.stem
+            elif len(archives) > 1:
+                archive_output = output / archive_path.stem
 
-            extracted = 0
-            decompiled = 0
-            errors = 0
+            with RenPyArchive(archive_path, verbose=verbose) as rpa:
+                files = rpa.list()
 
-            with Progress(
-                SpinnerColumn(),
-                TextColumn("[bold blue]{task.description}"),
-                BarColumn(bar_width=40),
-                MofNCompleteColumn(),
-                TextColumn("[cyan]{task.fields[current_file]}"),
-                TimeElapsedColumn(),
-                TimeRemainingColumn(),
-                console=console,
-                transient=True,
-            ) as progress:
-                task = progress.add_task("Processing", total=len(files), current_file="")
+                if not files:
+                    rprint(f"[yellow]Archive is empty:[/] {archive_path}")
+                    continue
 
-                for filepath in files:
-                    # Update progress with current file
-                    display_name = (
-                        filepath if len(filepath) <= 40
-                        else f"...{filepath[-37:]}"
+                archive_output.mkdir(parents=True, exist_ok=True)
+
+                extracted = 0
+                decompiled = 0
+                errors = 0
+
+                with Progress(
+                    SpinnerColumn(),
+                    TextColumn("[bold blue]{task.description}"),
+                    BarColumn(bar_width=40),
+                    MofNCompleteColumn(),
+                    TextColumn("[cyan]{task.fields[current_file]}"),
+                    TimeElapsedColumn(),
+                    TimeRemainingColumn(),
+                    console=console,
+                    transient=True,
+                ) as progress:
+                    task = progress.add_task(
+                        f"Processing {archive_path.name}",
+                        total=len(files),
+                        current_file="",
                     )
-                    progress.update(task, current_file=display_name)
-                    try:
-                        contents = rpa.read(filepath)
-                        out_path = output / filepath
-                        out_path.parent.mkdir(parents=True, exist_ok=True)
 
-                        # Check if it's an RPYC file that should be decompiled
-                        file_path_obj = Path(filepath)
-                        if is_rpyc_file(file_path_obj):
-                            # Decompile
-                            result = decompile_rpyc(contents)
+                    for filepath in files:
+                        display_name = (
+                            filepath if len(filepath) <= 40
+                            else f"...{filepath[-37:]}"
+                        )
+                        progress.update(task, current_file=display_name)
+                        try:
+                            contents = rpa.read(filepath)
+                            out_path = archive_output / filepath
+                            out_path.parent.mkdir(parents=True, exist_ok=True)
 
-                            if result.success:
-                                ext = get_output_extension(file_path_obj)
-                                decompiled_path = out_path.with_suffix(ext)
+                            file_path_obj = Path(filepath)
+                            if is_rpyc_file(file_path_obj):
+                                result = decompile_rpyc(contents)
 
-                                if not clobber and decompiled_path.exists():
+                                if result.success:
+                                    ext = get_output_extension(file_path_obj)
+                                    decompiled_path = out_path.with_suffix(ext)
+
+                                    if not clobber and decompiled_path.exists():
+                                        if verbose:
+                                            progress.console.print(
+                                                f"  [yellow]\u2192[/] {filepath} [dim](skipped)[/]"
+                                            )
+                                    else:
+                                        decompiled_path.write_text(result.source, encoding="utf-8")
+                                        decompiled += 1
+
+                                        if verbose:
+                                            msg = f"  [green]\u2713[/] {filepath} -> "
+                                            msg += str(decompiled_path.name)
+                                            progress.console.print(msg)
+                                else:
+                                    out_path.write_bytes(contents)
+                                    extracted += 1
+
                                     if verbose:
                                         progress.console.print(
-                                            f"  [yellow]\u2192[/] {filepath} [dim](skipped)[/]"
+                                            f"  [yellow]![/] {filepath} (extracted, decompile failed)"
                                         )
-                                else:
-                                    decompiled_path.write_text(result.source, encoding="utf-8")
-                                    decompiled += 1
-
-                                    if verbose:
-                                        msg = f"  [green]\u2713[/] {filepath} -> "
-                                        msg += str(decompiled_path.name)
-                                        progress.console.print(msg)
+                            elif not clobber and out_path.exists():
+                                if verbose:
+                                    progress.console.print(
+                                        f"  [yellow]\u2192[/] {filepath} [dim](skipped)[/]"
+                                    )
                             else:
-                                # Fall back to just extracting
                                 out_path.write_bytes(contents)
                                 extracted += 1
 
                                 if verbose:
-                                    progress.console.print(
-                                        f"  [yellow]![/] {filepath} (extracted, decompile failed)"
-                                    )
-                        # Just extract non-RPYC files
-                        elif not clobber and out_path.exists():
-                            if verbose:
-                                progress.console.print(
-                                    f"  [yellow]\u2192[/] {filepath} [dim](skipped)[/]"
-                                )
-                        else:
-                            out_path.write_bytes(contents)
-                            extracted += 1
+                                    progress.console.print(f"  [green]\u2713[/] {filepath}")
 
-                            if verbose:
-                                progress.console.print(f"  [green]\u2713[/] {filepath}")
+                        except Exception as e:
+                            errors += 1
+                            progress.console.print(f"  [red]\u2717[/] {filepath}: {e}")
 
-                    except Exception as e:
-                        errors += 1
-                        progress.console.print(f"  [red]\u2717[/] {filepath}: {e}")
+                        progress.advance(task)
 
-                    progress.advance(task)
+                total_extracted += extracted
+                total_decompiled += decompiled
+                total_errors += errors
 
-            # Summary
-            rprint("")
-            rprint(
-                f"[green]Extracted {extracted} files, decompiled {decompiled} scripts "
-                f"to {output}[/]"
-            )
-            if errors > 0:
-                rprint(f"[red]Errors: {errors}[/]")
+                rprint("")
+                rprint(
+                    f"[green]Extracted {extracted} files, decompiled {decompiled} scripts "
+                    f"from {archive_path.name} to {archive_output}[/]"
+                )
+                if errors > 0:
+                    rprint(f"[red]Errors: {errors}[/]")
+
+        if total_errors > 0:
+            raise typer.Exit(1)
 
     except FileNotFoundError:
         err_console.print(f"[red]Error:[/] Archive file not found: {archive}")

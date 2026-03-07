@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "rpa-toolkit"
-version = "2.0.0"
+version = "3.0.0"
 description = "A modern tool for working with Ren'Py archive (.rpa/.rpi) files"
 readme = "README.md"
 license = "WTFPL"

@@ -15,6 +15,32 @@ from rpatool.cli import app
 runner = CliRunner()
 
 
+def build_project_with_archives(temp_dir: Path, archive_names: list[str]) -> Path:
+    """Create a Ren'Py-like project layout with archives under `game/`."""
+    from rpatool.archive import RenPyArchive
+
+    project_dir = temp_dir / "project"
+    game_dir = project_dir / "game"
+    game_dir.mkdir(parents=True, exist_ok=True)
+
+    for archive_name in archive_names:
+        archive_path = game_dir / archive_name
+        rpa = RenPyArchive()
+        rpa.add("script.rpyc", b"RenPy script content here")
+        rpa.add("images/logo.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 100)
+        rpa.save(archive_path)
+
+    return project_dir
+
+
+def build_project_with_appledouble_archive(temp_dir: Path) -> Path:
+    """Create a project layout containing a macOS AppleDouble sidecar archive file."""
+    project_dir = build_project_with_archives(temp_dir, ["scripts.rpa"])
+    sidecar = project_dir / "game" / "._scripts.rpa"
+    sidecar.write_bytes(b"\x00\x05\x16\x07appledouble-sidecar")
+    return project_dir
+
+
 class TestCLIVersion:
     """Tests for version command."""
 
@@ -22,7 +48,7 @@ class TestCLIVersion:
         result = runner.invoke(app, ["--version"])
         assert result.exit_code == 0
         assert "rpa-toolkit" in result.output
-        assert "2.0.0" in result.output
+        assert "3.0.0" in result.output
 
 
 class TestCLIList:
@@ -39,10 +65,37 @@ class TestCLIList:
         assert "images" in result.output
         assert "audio" in result.output
 
+    def test_list_project_directory_discovers_game_archives(self, temp_dir: Path):
+        project_dir = build_project_with_archives(temp_dir, ["scripts.rpa", "images.rpa"])
+
+        result = runner.invoke(app, ["list", str(project_dir)])
+
+        assert result.exit_code == 0
+        assert "Contents of scripts.rpa" in result.output
+        assert "Contents of images.rpa" in result.output
+
+    def test_list_project_directory_ignores_appledouble_archives(self, temp_dir: Path):
+        project_dir = build_project_with_appledouble_archive(temp_dir)
+
+        result = runner.invoke(app, ["list", str(project_dir)])
+
+        assert result.exit_code == 0
+        assert "Contents of scripts.rpa" in result.output
+        assert "not a valid ren'py archive" not in result.output.lower()
+
     def test_list_nonexistent_archive(self, temp_dir: Path):
         result = runner.invoke(app, ["list", str(temp_dir / "nonexistent.rpa")])
         assert result.exit_code == 1
         assert "not found" in result.output.lower()
+
+    def test_list_invalid_binary_file_reports_archive_error(self, temp_dir: Path):
+        invalid_file = temp_dir / "game.rpa"
+        invalid_file.write_bytes(b"\xb0not-a-valid-archive")
+
+        result = runner.invoke(app, ["list", str(invalid_file)])
+
+        assert result.exit_code == 1
+        assert "not a valid ren'py archive" in result.output.lower()
 
 
 class TestCLIExtract:
@@ -66,6 +119,16 @@ class TestCLIExtract:
         assert result.exit_code == 0
         assert (output_dir / "script.rpyc").exists()
         assert (output_dir / "script.rpyc").read_bytes() == sample_files["script.rpyc"]
+
+    def test_extract_project_directory_discovers_archives(self, temp_dir: Path):
+        project_dir = build_project_with_archives(temp_dir, ["scripts.rpa", "images.rpa"])
+        output_dir = temp_dir / "out"
+
+        result = runner.invoke(app, ["extract", str(project_dir), "-o", str(output_dir)])
+
+        assert result.exit_code == 0
+        assert (output_dir / "scripts" / "script.rpyc").exists()
+        assert (output_dir / "images" / "images" / "logo.png").exists()
 
 
 class TestCLICreate:
@@ -134,3 +197,12 @@ class TestCLIInfo:
         assert result.exit_code == 0
         assert "RPA" in result.output
         assert "File Count" in result.output
+
+    def test_info_project_directory_discovers_archives(self, temp_dir: Path):
+        project_dir = build_project_with_archives(temp_dir, ["scripts.rpa", "images.rpa"])
+
+        result = runner.invoke(app, ["info", str(project_dir)])
+
+        assert result.exit_code == 0
+        assert "Archive Information: scripts.rpa" in result.output
+        assert "Archive Information: images.rpa" in result.output

@@ -49,6 +49,8 @@ uv sync
 
 ```bash
 rpa-toolkit list game.rpa
+rpa-toolkit list /path/to/project/             # Auto-discover archives under game/
+rpa-toolkit list /path/to/project/game/        # Auto-discover archives in game/
 rpa-toolkit list --tree game.rpa  # Tree view
 ```
 
@@ -56,6 +58,7 @@ rpa-toolkit list --tree game.rpa  # Tree view
 
 ```bash
 rpa-toolkit extract game.rpa                    # Extract to archive's directory
+rpa-toolkit extract /path/to/project/           # Extract all discovered archives
 rpa-toolkit extract -o output/ game.rpa         # Extract to specific directory
 rpa-toolkit extract game.rpa script.rpyc        # Extract specific files
 ```
@@ -66,6 +69,7 @@ Convert compiled .rpyc/.rpymc files back to .rpy/.rpym source:
 
 ```bash
 rpa-toolkit decompile script.rpyc               # Decompile a single file
+rpa-toolkit decompile /path/to/project/         # Auto-discover .rpyc/.rpymc files
 rpa-toolkit decompile game/                     # Decompile all .rpyc in a directory
 rpa-toolkit decompile -o output/ scripts/       # Output to specific directory
 rpa-toolkit decompile -c script.rpyc            # Overwrite existing files
@@ -78,6 +82,7 @@ Extract an archive and automatically decompile all .rpyc files:
 
 ```bash
 rpa-toolkit extract-decompile game.rpa          # Extract and decompile to archive's directory
+rpa-toolkit extract-decompile /path/to/project/ # Auto-discover and process archives
 rpa-toolkit extract-decompile -o output/ game.rpa  # Extract to specific directory
 ```
 
@@ -107,6 +112,7 @@ rpa-toolkit delete -o game_clean.rpa game.rpa temp/
 
 ```bash
 rpa-toolkit info game.rpa
+rpa-toolkit info /path/to/project/              # Show info for all discovered archives
 ```
 
 ### File mapping
